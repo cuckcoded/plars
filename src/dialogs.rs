@@ -74,8 +74,9 @@ pub fn preferences(settings: &Rc<Settings>) -> adw::PreferencesDialog {
         st.set("keymap", |d| d.keymap = id);
     });
     behaviour.add(&km);
-    let switches: [(&str, &str, &str, Get, Put); 4] = [
+    let switches: [(&str, &str, &str, Get, Put); 5] = [
         ("show_line_numbers", "Line numbers", "", |d| d.show_line_numbers, |d, v| d.show_line_numbers = v),
+        ("show_minimap", "Minimap", "A small view of the whole file beside it", |d| d.show_minimap, |d, v| d.show_minimap = v),
         ("highlight_current_line", "Highlight current line", "", |d| d.highlight_current_line, |d, v| d.highlight_current_line = v),
         ("wrap_text", "Wrap lines", "", |d| d.wrap_text, |d, v| d.wrap_text = v),
         ("auto_save", "Auto-save", "Save two seconds after you stop typing", |d| d.auto_save, |d, v| d.auto_save = v),
@@ -129,6 +130,15 @@ pub fn preferences(settings: &Rc<Settings>) -> adw::PreferencesDialog {
         });
     }
     editor.add(&tabs);
+
+    let vc = adw::PreferencesGroup::builder().title("Version Control").build();
+    let git = adw::SwitchRow::builder().title("Git")
+        .subtitle("The Git panel, change colours in the file tree and change bars beside the line numbers")
+        .active(s.git_enabled).build();
+    let st = settings.clone();
+    git.connect_active_notify(move |r| st.set("git_enabled", |d| d.git_enabled = r.is_active()));
+    vc.add(&git);
+    editor.add(&vc);
     dlg.add(&editor);
 
     let typst = adw::PreferencesPage::builder().title("Typst").icon_name("applications-science-symbolic").build();

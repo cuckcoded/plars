@@ -42,6 +42,7 @@ jobs:
           d=dist/plars
           install -Dm755 target/release/plars "$d/bin/plars"
           install -Dm644 data/language-specs/typst.lang "$d/share/plars/language-specs/typst.lang"
+          install -Dm644 data/icons/plars-git-symbolic.svg "$d/share/plars/icons/plars-git-symbolic.svg"
           install -Dm644 data/applications/io.github.plars.Plars.desktop "$d/share/applications/io.github.plars.Plars.desktop"
           install -Dm644 data/icons/io.github.plars.Plars.svg "$d/share/icons/hicolor/scalable/apps/io.github.plars.Plars.svg"
           cp README.md "$d/"

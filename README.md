@@ -30,7 +30,9 @@ flatpak-builder --user --install --install-deps-from=flathub --force-clean build
 The Flatpak can open projects anywhere in your home folder. It keeps its own
 settings and Typst packages in `~/.var/app/io.github.plars.Plars`, so
 `@local` packages made outside it aren't visible there; make or add them
-under *Typst Universe → On This Computer*.
+under *Typst Universe → On This Computer*. The Git panel uses the git
+inside the Flatpak, with your `~/.gitconfig`, `~/.ssh` and ssh agent; https
+remotes that ask for a password can't, so use ssh or a credential helper.
 
 ### macOS and Windows
 
@@ -82,8 +84,11 @@ tinymist log panel to stderr.
 | Choose which sidebar tabs show (*Preferences → Editor → Sidebar Tabs*) | the tabs turned off are kept in `hidden_sidebar_tabs`, so new tabs show up |
 | Keymaps: Plars, VS Code, JetBrains, Sublime Text, Emacs, Vim | `keymap.rs` tables with multi-key sequences (`Ctrl+K Ctrl+C`, `C-x C-s`); Vim via `GtkSourceVimIMContext`. On macOS the tables' Ctrl becomes Command (GTK reports it as Meta), except in the Emacs keymap |
 | Multiple carets, block selection | add next match / all matches, caret column above/below (VS Code: Ctrl+Shift+↑/↓), Alt+Click, middle-button or Shift+Alt drag for a block selection, split selection; typing, completion, paste and line commands apply at every caret |
-| Themes, font settings | style schemes |
+| Themes, font settings, minimap | style schemes, `GtkSourceMap` (*Preferences → Editor → Minimap*) |
 | **Debugger** | `tinymist dap`: breakpoints, call stack, variables, REPL evaluate |
+| **Git panel** (Ctrl+Shift+G): commit graph of all branches, stage files, commit, fetch, pull, push, switch or create branches; create a repository. The status bar shows the branch (click for the panel) and a Fetch button | the `git` command (porcelain v2 status, `git log --all --topo-order`, last 1000 commits); lanes drawn with cairo. Pull merges unless `pull.rebase` is set; pull and switch wait for unsaved tabs to be saved |
+| Diffs of a changed file or a commit: a section per file that folds (or all at once), old and new line numbers, added and removed lines coloured, the changed words marked; binary files skipped | the unified diff of `git show` (a merge against its first parent) or `similar`, parsed and shown in a `GtkListView` |
+| Git in the editor and file tree: changed files and their folders coloured, change bars beside the line numbers as you type | status after file changes (the tree's monitors); the buffer diffed against `git show HEAD:file` with `similar`. All of it off with *Preferences → Editor → Git* |
 
 ## Architecture
 
@@ -107,6 +112,7 @@ src/
   docindex.rs   Documentation tab
   universe.rs   Typst Universe browser, bookmarks, local packages and download cache
   panels.rs     problems + server log
+  git.rs        Git: panel (status, branches, commit graph, diffs, remotes), file tree states, change bars
   dialogs.rs    preferences, new project from a template, docs window
   settings.rs   JSON settings in ~/.config/plars/settings.json
 ```

@@ -1,6 +1,6 @@
 [package]
 name = "plars"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 description = "A GTK4 Typst editor for Linux with live preview and debugging via tinymist"
 license = "MIT"
@@ -27,6 +27,7 @@ typst-kit = { version = "0.15.1", default-features = false, features = ["embedde
 # for typst; decoding here needs no system loader)
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
 image = { version = "0.25.10", default-features = false, features = ["webp"] }
+similar = "3.3.0"
 
 [features]
 default = ["webkit"]

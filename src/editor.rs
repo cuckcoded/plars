@@ -28,8 +28,10 @@ pub enum PageEvent {
     TextChanged,
     Breakpoint,
     CtrlClick,
-    /// Vim's `:w`
+    /// Vim's `:w`, auto-save
     Save,
+    /// auto-save found the file changed on disk, and didn't save
+    DiskChanged,
 }
 
 pub fn language_manager() -> sourceview5::LanguageManager {
@@ -45,6 +47,13 @@ pub fn language_manager() -> sourceview5::LanguageManager {
         lm
     });
     LM.with(|lm| lm.clone())
+}
+
+/// The style scheme `id` from Preferences, or Adwaita's matching the dark setting for "auto".
+pub fn style_scheme(id: &str) -> Option<sourceview5::StyleScheme> {
+    let mgr = sourceview5::StyleSchemeManager::default();
+    let dark = adw::StyleManager::default().is_dark();
+    (id != "auto").then(|| mgr.scheme(id)).flatten().or_else(|| mgr.scheme(if dark { "Adwaita-dark" } else { "Adwaita" }))
 }
 
 // ---------------------------------------------------------------- completion
@@ -387,6 +396,10 @@ pub struct EditorPage {
     pub buffer: sourceview5::Buffer,
     pub view: sourceview5::View,
     pub vim_label: gtk::Label,
+    map: sourceview5::Map,
+    /// the file at HEAD, for the change bars beside the line numbers
+    git_base: RefCell<Option<String>>,
+    git_gutter: crate::git::ChangeGutter,
     path: RefCell<PathBuf>,
     settings: Rc<Settings>,
     lsp: RefCell<Option<Rc<Lsp>>>,
@@ -397,6 +410,9 @@ pub struct EditorPage {
     change_timer: RefCell<Option<glib::SourceId>>,
     autosave_timer: RefCell<Option<glib::SourceId>>,
     saved_mtime: Cell<Option<std::time::SystemTime>>,
+    /// The file changed on disk under unsaved edits: auto-save waits for a
+    /// reload or a save by hand, so it can't overwrite the new version.
+    pub disk_conflict: Cell<bool>,
     on_event: RefCell<Option<Rc<dyn Fn(&Rc<EditorPage>, PageEvent)>>>,
     vim: RefCell<Option<gtk::EventControllerKey>>,
     // keymaps & multiple carets
@@ -470,15 +486,24 @@ impl EditorPage {
         let replace_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let search_bar = gtk::SearchBar::builder().show_close_button(true).build();
 
+        let git_gutter = crate::git::ChangeGutter::new();
+        sourceview5::prelude::ViewExt::gutter(&view, gtk::TextWindowType::Left).insert(&git_gutter, 0);
+        let map = sourceview5::Map::builder().view(&view).build();
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.append(&gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&view).build());
+        body.append(&map);
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         root.append(&search_bar);
-        root.append(&gtk::ScrolledWindow::builder().vexpand(true).hexpand(true).child(&view).build());
+        root.append(&body);
 
         let page = Rc::new(EditorPage {
             root,
             buffer,
             view,
             vim_label: gtk::Label::builder().xalign(0.0).css_classes(["monospace", "dim-label"]).build(),
+            map,
+            git_base: RefCell::default(),
+            git_gutter,
             path: RefCell::new(path.to_path_buf()),
             settings,
             lsp: RefCell::new(None),
@@ -488,6 +513,7 @@ impl EditorPage {
             change_timer: RefCell::new(None),
             autosave_timer: RefCell::new(None),
             saved_mtime: Cell::new(None),
+            disk_conflict: Cell::new(false),
             on_event: RefCell::new(None),
             vim: RefCell::new(None),
             key_seq: RefCell::default(),
@@ -776,6 +802,7 @@ impl EditorPage {
         self.buffer.set_modified(false);
         self.buffer.place_cursor(&self.buffer.start_iter());
         self.saved_mtime.set(mtime(&path));
+        self.disk_conflict.set(false);
     }
 
     pub fn reload(&self) {
@@ -790,6 +817,7 @@ impl EditorPage {
         crate::util::write_atomic(&path, self.text().as_bytes())?;
         self.buffer.set_modified(false);
         self.saved_mtime.set(mtime(&path));
+        self.disk_conflict.set(false);
         if let (Some(lsp), true) = (self.lsp(), self.is_typst()) {
             self.flush_changes();
             lsp.did_save(&path);
@@ -797,12 +825,30 @@ impl EditorPage {
         Ok(())
     }
 
-    /// Changed on disk since we loaded/saved it? Re-arms so it reports once.
-    pub fn take_disk_change(&self) -> bool {
+    /// The file's text at HEAD, or None when Git is off or the file isn't
+    /// in HEAD: then no change bars, and no room kept for them.
+    pub fn set_git_base(&self, base: Option<String>) {
+        self.git_gutter.set_visible(base.is_some());
+        *self.git_base.borrow_mut() = base;
+        self.update_git_marks();
+    }
+
+    fn update_git_marks(&self) {
+        let lines = self.git_base.borrow().as_deref().map(|b| crate::git::line_changes(b, &self.text())).unwrap_or_default();
+        self.git_gutter.set_lines(lines);
+    }
+
+    /// Changed on disk since we loaded/saved it?
+    fn disk_changed(&self) -> bool {
         let now = mtime(&self.path());
-        let changed = now.is_some() && self.saved_mtime.get().is_some() && now != self.saved_mtime.get();
+        now.is_some() && self.saved_mtime.get().is_some() && now != self.saved_mtime.get()
+    }
+
+    /// `disk_changed`, re-armed so it reports once.
+    pub fn take_disk_change(&self) -> bool {
+        let changed = self.disk_changed();
         if changed {
-            self.saved_mtime.set(now);
+            self.saved_mtime.set(mtime(&self.path()));
         }
         changed
     }
@@ -835,6 +881,7 @@ impl EditorPage {
             if let Some(p) = w.upgrade() {
                 p.change_timer.borrow_mut().take();
                 p.flush_changes();
+                p.update_git_marks();
             }
         }));
         if self.settings.get().auto_save {
@@ -845,8 +892,10 @@ impl EditorPage {
             *self.autosave_timer.borrow_mut() = Some(glib::timeout_add_local_once(Duration::from_secs(2), move || {
                 if let Some(p) = w.upgrade() {
                     p.autosave_timer.borrow_mut().take();
-                    if p.modified() {
-                        p.emit(PageEvent::Save); // the window saves it and shows any error
+                    if p.modified() && !p.disk_conflict.get() {
+                        // the window saves it and shows any error; over a version written elsewhere
+                        // since (a pull, another editor), it asks first
+                        p.emit(if p.disk_changed() { PageEvent::DiskChanged } else { PageEvent::Save });
                     }
                 }
             }));
@@ -1126,6 +1175,11 @@ impl EditorPage {
     pub fn apply_settings(self: &Rc<Self>) {
         let s = self.settings.get().clone();
         self.view.set_show_line_numbers(s.show_line_numbers);
+        self.map.set_visible(s.show_minimap);
+        // the minimap scrolls the file; a scrollbar beside it would be a second one
+        if let Some(sw) = self.view.parent().and_downcast::<gtk::ScrolledWindow>() {
+            sw.set_vscrollbar_policy(if s.show_minimap { gtk::PolicyType::External } else { gtk::PolicyType::Automatic });
+        }
         self.view.set_highlight_current_line(s.highlight_current_line);
         self.view.set_wrap_mode(if s.wrap_text { gtk::WrapMode::WordChar } else { gtk::WrapMode::None });
         self.view.set_tab_width(s.tab_width);
@@ -1137,13 +1191,7 @@ impl EditorPage {
     }
 
     pub fn apply_scheme(&self) {
-        let mgr = sourceview5::StyleSchemeManager::default();
-        let dark = adw::StyleManager::default().is_dark();
-        let id = self.settings.get().style_scheme.clone();
-        let scheme = (id != "auto")
-            .then(|| mgr.scheme(&id))
-            .flatten()
-            .or_else(|| mgr.scheme(if dark { "Adwaita-dark" } else { "Adwaita" }));
+        let scheme = style_scheme(&self.settings.get().style_scheme);
         self.buffer.set_style_scheme(scheme.as_ref());
         // extra carets' selections match the primary one, which GTK draws in the accent colour
         let mut sel = adw::StyleManager::default().accent_color_rgba();

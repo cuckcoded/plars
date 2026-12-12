@@ -39,7 +39,7 @@ fn apply_font_css(settings: &Settings) {
 
 pub struct Window {
     pub widget: adw::ApplicationWindow,
-    settings: Rc<Settings>,
+    pub settings: Rc<Settings>,
     project_root: RefCell<Option<PathBuf>>,
     lsp: RefCell<Option<Rc<Lsp>>>,
     tinymist: RefCell<Option<String>>,
@@ -83,6 +83,10 @@ pub struct Window {
     compile_icon: gtk::Image,
     compile_label: gtk::Label,
     problems_btn: gtk::Button,
+    /// the branch; opens the Git panel
+    git_btn: gtk::Button,
+    git_label: gtk::Label,
+    fetch_btn: gtk::Button,
     vim_slot: gtk::Box,
     pos_label: gtk::Label,
     lang_label: gtk::Label,
@@ -93,6 +97,7 @@ pub struct Window {
     tree_cut: RefCell<Option<PathBuf>>,
     outline: RefCell<Option<Outline>>,
     search: Rc<ProjectSearch>,
+    git: Rc<crate::git::GitPanel>,
     problems: RefCell<Option<Rc<ProblemsPanel>>>,
     debug_panel: Rc<DebugPanel>,
     log_panel: Rc<LogPanel>,
@@ -155,6 +160,10 @@ impl Window {
             compile_icon: gtk::Image::from_icon_name("object-select-symbolic"),
             compile_label: gtk::Label::builder().label("tinymist starting…").css_classes(["caption"]).build(),
             problems_btn: gtk::Button::builder().css_classes(["flat", "caption"]).tooltip_text("Show problems").build(),
+            git_btn: gtk::Button::builder().css_classes(["flat", "caption"]).tooltip_text("Show the Git panel").visible(false).build(),
+            git_label: gtk::Label::new(None),
+            fetch_btn: gtk::Button::builder().icon_name("network-receive-symbolic").css_classes(["flat"])
+                .tooltip_text("Fetch from all remotes").visible(false).build(),
             vim_slot: gtk::Box::new(gtk::Orientation::Horizontal, 0),
             pos_label: gtk::Label::builder().css_classes(["caption", "dim-label"]).build(),
             lang_label: gtk::Label::builder().css_classes(["caption", "dim-label"]).build(),
@@ -163,12 +172,14 @@ impl Window {
             tree_cut: RefCell::default(),
             outline: RefCell::default(),
             search: ProjectSearch::new(),
+            git: crate::git::GitPanel::new(),
             problems: RefCell::default(),
             debug_panel: DebugPanel::new(),
             log_panel: LogPanel::new(),
         });
         win.build_ui();
         win.setup_actions();
+        win.apply_git_setting();
         apply_font_css(&settings);
 
         let w = Rc::downgrade(&win);
@@ -203,6 +214,7 @@ impl Window {
                 if win.widget.is_active() {
                     win.schedule_bitmap_compile();
                     win.file_tree.refresh();
+                    win.git.refresh();
                 }
             }
         });
@@ -245,7 +257,7 @@ impl Window {
         main_menu.append_section(None, &section(&[("Save", "win.save"), ("Save All", "win.save-all"),
             ("Reload from Disk", "win.reload"), ("Format Document", "win.format")]));
         main_menu.append_section(None, &section(&[("Find in Project", "win.find-project"),
-            ("Toggle Bottom Panel", "win.toggle-panel"), ("Typst Documentation", "win.docs"), ("Typst Universe", "win.universe")]));
+            ("Toggle Bottom Panel", "win.toggle-panel"), ("Git", "win.git"), ("Typst Documentation", "win.docs"), ("Typst Universe", "win.universe")]));
         main_menu.append_section(None, &section(&[("Restart Language Server", "win.restart-lsp"),
             ("Preferences", "app.preferences"), ("Keyboard Shortcuts", "win.shortcuts"), ("About Plars", "app.about")]));
         header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&main_menu).tooltip_text("Main menu").build());
@@ -365,6 +377,8 @@ impl Window {
         let pp = self.panel_stack.add_titled_with_icon(&problems.root, Some("problems"), "Problems", "dialog-warning-symbolic");
         self.panel_stack.add_titled_with_icon(&self.debug_panel.root, Some("debug"), "Debug", "media-playback-start-symbolic");
         self.panel_stack.add_titled_with_icon(&self.log_panel.root, Some("log"), "tinymist Log", "utilities-terminal-symbolic");
+        self.git.set_window(self.weak());
+        self.panel_stack.add_titled_with_icon(&self.git.root, Some("git"), "Git", "plars-git-symbolic");
         *self.problems_page.borrow_mut() = Some(pp);
         *self.problems.borrow_mut() = Some(problems);
         let pbar = gtk::Box::builder().margin_start(6).margin_end(6).margin_top(4).margin_bottom(4).build();
@@ -407,6 +421,25 @@ impl Window {
         status.append(&self.compile_icon);
         status.append(&self.compile_label);
         status.append(&self.problems_btn);
+        let git = gtk::Box::builder().spacing(6).build();
+        git.append(&gtk::Image::from_icon_name("plars-git-symbolic"));
+        git.append(&self.git_label);
+        self.git_btn.set_child(Some(&git));
+        let w = self.weak();
+        self.git_btn.connect_clicked(move |_| {
+            if let Some(win) = w.upgrade() {
+                win.show_panel("git", true);
+            }
+        });
+        let w = self.weak();
+        self.fetch_btn.connect_clicked(move |_| {
+            if let Some(win) = w.upgrade() {
+                win.git.fetch();
+            }
+        });
+        self.git.add_control(&self.fetch_btn);
+        status.append(&self.git_btn);
+        status.append(&self.fetch_btn);
         status.append(&self.vim_slot);
         status.append(&gtk::Box::builder().hexpand(true).build());
         status.append(&self.pos_label);
@@ -535,6 +568,7 @@ impl Window {
         add("toggle-preview", |w| w.preview_btn.set_active(!w.preview_btn.is_active()));
         add("export-as", |w| w.export_pdf_as());
         add("docs", |w| w.show_docs(crate::util::DOCS_URL));
+        add("git", |w| w.show_panel("git", true));
         add("restart-lsp", |w| {
             let root = w.project_root().unwrap_or_else(glib::home_dir);
             w.start_lsp(&root)
@@ -805,6 +839,7 @@ impl Window {
         self.settings.add_recent(&path.to_string_lossy());
         self.refresh_recent();
         self.file_tree.set_root(&path);
+        self.git.set_dir(Some(path.clone()));
         self.sidebar_btn.set_active(true);
         self.main_file.borrow_mut().take();
         self.preview.lock_btn.set_active(false);
@@ -862,6 +897,7 @@ impl Window {
             page.set_diagnostics(d.clone());
         }
         page.attach_lsp(self.lsp());
+        self.git.load_base(&page);
         let w = self.weak();
         page.connect_event(move |page, ev| {
             if let Some(win) = w.upgrade() {
@@ -900,6 +936,7 @@ impl Window {
         if let Err(e) = page.save() {
             self.toast(&format!("Could not save {}: {e}", page.title()));
         }
+        self.git.refresh();
     }
 
     pub fn save_all(&self) {
@@ -918,6 +955,7 @@ impl Window {
             }
             PageEvent::Cursor => self.on_cursor_moved(page),
             PageEvent::Save => self.save_page(page),
+            PageEvent::DiskChanged => self.check_disk_changes(),
             PageEvent::TextChanged => {
                 self.schedule_outline();
                 self.schedule_bitmap_compile();
@@ -1032,7 +1070,42 @@ impl Window {
         glib::Propagation::Proceed
     }
 
-    fn check_disk_changes(self: &Rc<Self>) {
+    /// The file tree saw a file change: Git's status may have too.
+    pub fn files_changed(self: &Rc<Self>) {
+        self.git.refresh_soon();
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.pages.borrow().iter().any(|p| p.modified())
+    }
+
+    /// Git's state changed: recolour the file tree and, when HEAD moved,
+    /// reload what the editors' change bars compare against.
+    pub fn on_git_status(self: &Rc<Self>, head_moved: bool) {
+        self.file_tree.set_git_classes(self.git.file_classes());
+        let summary = self.git.summary();
+        self.git_btn.set_visible(summary.is_some());
+        self.fetch_btn.set_visible(summary.is_some());
+        self.git_label.set_label(summary.as_deref().unwrap_or_default());
+        if head_moved {
+            self.each_page(|p| self.git.load_base(p));
+        }
+    }
+
+    /// Preferences → Git: the panel, its action and everything showing Git's state.
+    fn apply_git_setting(self: &Rc<Self>) {
+        let on = self.settings.get().git_enabled;
+        self.panel_stack.page(&self.git.root).set_visible(on);
+        if !on && self.panel_stack.visible_child_name().as_deref() == Some("git") {
+            self.panel_stack.set_visible_child_name("problems");
+        }
+        if let Some(a) = self.widget.lookup_action("git").and_downcast::<gio::SimpleAction>() {
+            a.set_enabled(on);
+        }
+        self.git.set_enabled(on);
+    }
+
+    pub fn check_disk_changes(self: &Rc<Self>) {
         if !self.widget.is_active() {
             return;
         }
@@ -1043,6 +1116,7 @@ impl Window {
             if !page.modified() {
                 page.reload();
             } else {
+                page.disk_conflict.set(true);
                 let toast = adw::Toast::builder().title(format!("{} changed on disk", page.title()))
                     .button_label("Reload").timeout(8).build();
                 let p = page.clone();
@@ -1883,6 +1957,7 @@ impl Window {
     fn on_setting(self: &Rc<Self>, key: &str) {
         match key {
             "hidden_sidebar_tabs" => self.apply_sidebar_tabs(),
+            "git_enabled" => self.apply_git_setting(),
             "font_family" | "font_size" => apply_font_css(&self.settings),
             "tinymist_path" => {
                 let root = self.project_root().unwrap_or_else(glib::home_dir);

@@ -76,6 +76,7 @@ cargo build --release $features
 
 $SUDO install -Dm755 target/release/plars "$PREFIX/bin/plars"
 $SUDO install -Dm644 data/language-specs/typst.lang "$PREFIX/share/plars/language-specs/typst.lang"
+$SUDO install -Dm644 data/icons/plars-git-symbolic.svg "$PREFIX/share/plars/icons/plars-git-symbolic.svg"
 $SUDO install -Dm644 "data/applications/$APP.desktop" "$PREFIX/share/applications/$APP.desktop"
 $SUDO install -Dm644 "data/icons/$APP.svg" "$PREFIX/share/icons/hicolor/scalable/apps/$APP.svg"
 refresh_menu

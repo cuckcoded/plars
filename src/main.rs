@@ -9,6 +9,7 @@ mod debugger;
 mod dialogs;
 mod docindex;
 mod editor;
+mod git;
 mod keymap;
 mod lsp;
 mod pageview;
@@ -104,6 +105,10 @@ fn main() -> glib::ExitCode {
                 if dir.join("icons").is_dir() {
                     theme.add_search_path(dir.join("icons"));
                 }
+            }
+            // Plars' own icons (the Git one), loose in its data folder
+            for dir in data_dirs() {
+                theme.add_search_path(dir.join("icons"));
             }
         }
         let st = Settings::load();

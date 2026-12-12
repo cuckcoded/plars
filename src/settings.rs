@@ -32,6 +32,9 @@ pub struct Data {
     pub bookmarks: Vec<String>,
     /// Names of the sidebar tabs turned off (see `sidebar::TABS`), so new tabs show up.
     pub hidden_sidebar_tabs: Vec<String>,
+    pub show_minimap: bool,
+    /// The Git panel, the sidebar's file colours and the editor's change bars.
+    pub git_enabled: bool,
 }
 
 impl Default for Data {
@@ -55,6 +58,8 @@ impl Default for Data {
             recent_projects: Vec::new(),
             bookmarks: Vec::new(),
             hidden_sidebar_tabs: Vec::new(),
+            show_minimap: true,
+            git_enabled: true,
         }
     }
 }

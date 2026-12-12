@@ -14,6 +14,8 @@ finish-args:
   - --share=network
   # projects live anywhere in the home folder
   - --filesystem=home
+  # the Git panel pushes and fetches over ssh with the user's keys
+  - --socket=ssh-auth
 
 modules:
   # the language server, export and debugger; the host's tinymist isn't visible in the sandbox
@@ -26,6 +28,16 @@ modules:
         url: https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-linux-x64
         sha256: 703486bbe46564b376f52ea8189affdae8d78ddb2d9620461d708b3a9bba43cb
         dest-filename: tinymist
+
+  # the Git panel; the runtime has ssh but no git
+  - name: git
+    buildsystem: simple
+    build-commands:
+      - make -j$FLATPAK_BUILDER_N_JOBS prefix=/app NO_PERL=1 NO_PYTHON=1 NO_RUST=1 NO_TCLTK=1 NO_GETTEXT=1 INSTALL_SYMLINKS=1 install
+    sources:
+      - type: archive
+        url: https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz
+        sha256: f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
 
   - name: plars
     buildsystem: simple
@@ -40,6 +52,7 @@ modules:
       - cargo build --release --locked
       - install -Dm755 target/release/plars /app/bin/plars
       - install -Dm644 data/language-specs/typst.lang /app/share/plars/language-specs/typst.lang
+      - install -Dm644 data/icons/plars-git-symbolic.svg /app/share/plars/icons/plars-git-symbolic.svg
       - install -Dm644 data/applications/io.github.plars.Plars.desktop /app/share/applications/io.github.plars.Plars.desktop
       - install -Dm644 data/icons/io.github.plars.Plars.svg /app/share/icons/hicolor/scalable/apps/io.github.plars.Plars.svg
     sources:

@@ -182,7 +182,7 @@ fn author(s: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn date(ts: i64) -> String {
+pub fn date(ts: i64) -> String {
     glib::DateTime::from_unix_local(ts)
         .and_then(|d| d.format("%-d %B %Y"))
         .map(|s| s.to_string())

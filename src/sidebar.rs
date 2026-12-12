@@ -25,6 +25,21 @@ pub struct FileTree {
     /// The listed directories: the root and every expanded folder.
     dirs: Rc<RefCell<Vec<Rc<DirModel>>>>,
     win: RefCell<Weak<Window>>,
+    /// Git's style class per changed path (see `git::GitPanel::file_classes`)
+    git: Rc<RefCell<HashMap<PathBuf, &'static str>>>,
+    /// The rows' name labels, to recolour when the classes change; the
+    /// list view recycles them, so these are about a screenful.
+    labels: RefCell<Vec<glib::WeakRef<gtk::Label>>>,
+}
+
+/// Colour a row's label by its path, kept in the label's widget name.
+fn paint(label: &gtk::Label, classes: &HashMap<PathBuf, &'static str>) {
+    for c in ["success", "warning", "error"] {
+        label.remove_css_class(c);
+    }
+    if let Some(c) = classes.get(Path::new(label.widget_name().as_str())) {
+        label.add_css_class(c);
+    }
 }
 
 fn file_of(info: &gio::FileInfo) -> Option<gio::File> {
@@ -60,11 +75,13 @@ struct DirModel {
     /// it's back (deleted and recreated, e.g. by a git checkout).
     stale: Cell<bool>,
     timer: RefCell<Option<glib::SourceId>>,
+    /// Tells the window a visible file changed, for Git's status.
+    changed: Rc<dyn Fn()>,
 }
 
 impl DirModel {
     /// List `dir` now and watch it; the model lives as long as the store.
-    fn open(dirs: &Rc<RefCell<Vec<Rc<DirModel>>>>, dir: gio::File) -> gio::ListStore {
+    fn open(dirs: &Rc<RefCell<Vec<Rc<DirModel>>>>, dir: gio::File, changed: Rc<dyn Fn()>) -> gio::ListStore {
         let store = gio::ListStore::new::<gio::FileInfo>();
         let model = Rc::new(DirModel {
             dir,
@@ -73,6 +90,7 @@ impl DirModel {
             monitor: RefCell::default(),
             stale: Cell::new(false),
             timer: RefCell::default(),
+            changed,
         });
         model.watch();
         model.rescan();
@@ -88,11 +106,15 @@ impl DirModel {
             let w = Rc::downgrade(self);
             m.connect_changed(move |_, file, _, event| {
                 use gio::FileMonitorEvent as E;
+                let Some(m) = w.upgrade() else { return };
+                // not hidden ones: git's own (.git) change as it runs, which would refresh it forever
+                if !file.basename().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+                    (m.changed)();
+                }
                 // content changes don't affect the listing
                 if matches!(event, E::Changed | E::ChangesDoneHint) {
                     return;
                 }
-                let Some(m) = w.upgrade() else { return };
                 if file.equal(&m.dir) && matches!(event, E::Deleted | E::MovedOut | E::Renamed | E::Unmounted) {
                     m.stale.set(true);
                 }
@@ -219,6 +241,7 @@ impl FileTree {
         root.append(&gtk::ScrolledWindow::builder().vexpand(true).child(&list).build());
         let tree = Rc::new(FileTree {
             root, list, selection, project: RefCell::default(), dirs: Rc::default(), win: RefCell::default(),
+            git: Rc::default(), labels: RefCell::default(),
         });
 
         let w = Rc::downgrade(&tree);
@@ -226,7 +249,11 @@ impl FileTree {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             row.append(&gtk::Image::new());
-            row.append(&gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).build());
+            let label = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).build();
+            if let Some(t) = w.upgrade() {
+                t.labels.borrow_mut().push(label.downgrade());
+            }
+            row.append(&label);
             let expander = gtk::TreeExpander::builder().child(&row).build();
             let click = gtk::GestureClick::builder().button(3).build();
             let (w, li) = (w.clone(), item.downgrade());
@@ -254,7 +281,8 @@ impl FileTree {
             expander.add_controller(drag);
             item.set_child(Some(&expander));
         });
-        factory.connect_bind(|_, item| {
+        let git = tree.git.clone();
+        factory.connect_bind(move |_, item| {
             let item = item.downcast_ref::<gtk::ListItem>().unwrap();
             let Some(row) = item.item().and_downcast::<gtk::TreeListRow>() else { return };
             let expander = item.child().and_downcast::<gtk::TreeExpander>().unwrap();
@@ -265,6 +293,9 @@ impl FileTree {
             let label = bx.last_child().and_downcast::<gtk::Label>().unwrap();
             let name = info.display_name();
             label.set_label(&name);
+            let path = file_of(&info).and_then(|f| f.path()).unwrap_or_default();
+            label.set_widget_name(&path.to_string_lossy());
+            paint(&label, &git.borrow());
             if info.file_type() == gio::FileType::Directory {
                 icon.set_icon_name(Some("folder-symbolic"));
             } else if name.ends_with(".typ") {
@@ -376,14 +407,29 @@ impl FileTree {
         *self.win.borrow_mut() = w;
     }
 
+    /// Colour the files Git reports changed, and the folders above them.
+    pub fn set_git_classes(&self, classes: HashMap<PathBuf, &'static str>) {
+        *self.git.borrow_mut() = classes;
+        self.labels.borrow_mut().retain(|l| l.upgrade().is_some());
+        for label in self.labels.borrow().iter().filter_map(|l| l.upgrade()) {
+            paint(&label, &self.git.borrow());
+        }
+    }
+
     pub fn set_root(&self, path: &Path) {
         *self.project.borrow_mut() = Some(path.to_path_buf());
         self.dirs.borrow_mut().clear();
         let dirs = self.dirs.clone();
-        let root = DirModel::open(&self.dirs, gio::File::for_path(path));
+        let win = self.win.borrow().clone();
+        let changed: Rc<dyn Fn()> = Rc::new(move || {
+            if let Some(w) = win.upgrade() {
+                w.files_changed();
+            }
+        });
+        let root = DirModel::open(&self.dirs, gio::File::for_path(path), changed.clone());
         let model = gtk::TreeListModel::new(root, false, false, move |o| {
             let info = o.downcast_ref::<gio::FileInfo>()?;
-            if is_dir(info) { Some(DirModel::open(&dirs, file_of(info)?).upcast()) } else { None }
+            if is_dir(info) { Some(DirModel::open(&dirs, file_of(info)?, changed.clone()).upcast()) } else { None }
         });
         self.selection.set_model(Some(&model));
     }
@@ -779,7 +825,7 @@ impl ProjectSearch {
                 page.buffer.begin_user_action();
                 page.buffer.set_text(&new);
                 page.buffer.end_user_action();
-            } else if let Err(e) = std::fs::write(&path, new) {
+            } else if let Err(e) = crate::util::write_atomic(&path, new.as_bytes()) {
                 win.toast(&format!("{}: {e}", path.display()));
             }
         }
