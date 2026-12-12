@@ -731,6 +731,21 @@ impl EditorPage {
         self.lsp.borrow().clone()
     }
 
+    /// Symbol `name` (`sym.arrow.r`) written to fit where the cursor is, in
+    /// place of the selection; its character `glyph` outside Typst files.
+    pub fn insert_symbol(&self, name: &str, glyph: &str) {
+        let b = &self.buffer;
+        b.begin_user_action();
+        b.delete_selection(true, self.view.is_editable());
+        let text = self.text();
+        let at = b.iter_at_mark(&b.get_insert()).offset() as usize;
+        let offset = text.char_indices().nth(at).map_or(text.len(), |(i, _)| i);
+        let snippet = if self.is_typst() { crate::symbols::snippet(&text, offset, name, glyph) } else { glyph.to_owned() };
+        b.insert_interactive_at_cursor(&snippet, self.view.is_editable());
+        b.end_user_action();
+        self.view.grab_focus();
+    }
+
     pub fn text(&self) -> String {
         let (s, e) = self.buffer.bounds();
         self.buffer.text(&s, &e, true).to_string()

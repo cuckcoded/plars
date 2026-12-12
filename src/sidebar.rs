@@ -486,6 +486,15 @@ impl FileTree {
     }
 }
 
+/// The sidebar's tabs, in order: name, title, icon.
+pub const TABS: [(&str, &str, &str); 5] = [
+    ("files", "Files", "folder-symbolic"),
+    ("outline", "Outline", "view-list-bullet-symbolic"),
+    ("search", "Search", "system-search-symbolic"),
+    ("symbols", "Symbols", "accessories-character-map-symbolic"),
+    ("docs", "Documentation", "accessories-dictionary-symbolic"),
+];
+
 // ---------------------------------------------------------------- outline
 
 pub struct Outline {

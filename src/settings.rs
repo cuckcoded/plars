@@ -30,6 +30,8 @@ pub struct Data {
     pub recent_projects: Vec<String>,
     /// Typst Universe package names.
     pub bookmarks: Vec<String>,
+    /// Names of the sidebar tabs turned off (see `sidebar::TABS`), so new tabs show up.
+    pub hidden_sidebar_tabs: Vec<String>,
 }
 
 impl Default for Data {
@@ -52,6 +54,7 @@ impl Default for Data {
             partial_rendering: true,
             recent_projects: Vec::new(),
             bookmarks: Vec::new(),
+            hidden_sidebar_tabs: Vec::new(),
         }
     }
 }

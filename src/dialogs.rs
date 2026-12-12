@@ -96,6 +96,39 @@ pub fn preferences(settings: &Rc<Settings>) -> adw::PreferencesDialog {
     tab.connect_value_notify(move |r| st.set("tab_width", |d| d.tab_width = r.value() as u32));
     behaviour.add(&tab);
     editor.add(&behaviour);
+
+    let tabs = adw::PreferencesGroup::builder().title("Sidebar Tabs").build();
+    let rows: Vec<adw::SwitchRow> = crate::sidebar::TABS.iter().map(|(name, title, icon)| {
+        let row = adw::SwitchRow::builder().title(*title).active(!s.hidden_sidebar_tabs.iter().any(|h| h == name)).build();
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
+        tabs.add(&row);
+        row
+    }).collect();
+    // weak: each row's handler holds them all
+    let weak: Rc<Vec<glib::WeakRef<adw::SwitchRow>>> = Rc::new(rows.iter().map(|r| r.downgrade()).collect());
+    // the last tab stays on: an empty sidebar would just be a blank pane
+    let lock_last = {
+        let weak = weak.clone();
+        move || {
+            let rows: Vec<adw::SwitchRow> = weak.iter().filter_map(|w| w.upgrade()).collect();
+            let on = rows.iter().filter(|r| r.is_active()).count();
+            for r in &rows {
+                r.set_sensitive(!(on == 1 && r.is_active()));
+            }
+        }
+    };
+    lock_last();
+    for row in &rows {
+        let (st, weak, lock_last) = (settings.clone(), weak.clone(), lock_last.clone());
+        row.connect_active_notify(move |_| {
+            let hidden: Vec<String> = crate::sidebar::TABS.iter().zip(weak.iter())
+                .filter(|(_, w)| w.upgrade().is_some_and(|r| !r.is_active()))
+                .map(|((name, _, _), _)| (*name).to_owned()).collect();
+            st.set("hidden_sidebar_tabs", |d| d.hidden_sidebar_tabs = hidden);
+            lock_last();
+        });
+    }
+    editor.add(&tabs);
     dlg.add(&editor);
 
     let typst = adw::PreferencesPage::builder().title("Typst").icon_name("applications-science-symbolic").build();
@@ -272,7 +305,8 @@ pub fn init_template(spec: &str, dest: &Path) -> Result<(), String> {
 }
 
 #[cfg(feature = "webkit")]
-pub fn docs_window(parent: &impl IsA<gtk::Window>) -> adw::Window {
+/// The docs window, opened at `uri`.
+pub fn docs_window(parent: &impl IsA<gtk::Window>, uri: &str) -> adw::Window {
     let win = adw::Window::builder()
         .title("Typst Documentation")
         .default_width(1000)
@@ -287,7 +321,7 @@ pub fn docs_window(parent: &impl IsA<gtk::Window>) -> adw::Window {
         b.connect_clicked(move |_| match act {
             0 => web.go_back(),
             1 => web.go_forward(),
-            _ => web.load_uri("https://typst.app/docs/"),
+            _ => web.load_uri(crate::util::DOCS_URL),
         });
         header.pack_start(&b);
     }
@@ -295,6 +329,6 @@ pub fn docs_window(parent: &impl IsA<gtk::Window>) -> adw::Window {
     tv.add_top_bar(&header);
     tv.set_content(Some(&web));
     win.set_content(Some(&tv));
-    web.load_uri("https://typst.app/docs/");
+    web.load_uri(uri);
     win
 }

@@ -7,6 +7,7 @@
 mod dap;
 mod debugger;
 mod dialogs;
+mod docindex;
 mod editor;
 mod keymap;
 mod lsp;
@@ -17,6 +18,7 @@ mod render;
 mod rpc;
 mod settings;
 mod sidebar;
+mod symbols;
 mod universe;
 mod util;
 mod window;

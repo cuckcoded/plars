@@ -8,6 +8,7 @@ use serde_json::Value;
 
 /// How Plars introduces itself when downloading packages and the package index.
 pub const USER_AGENT: &str = concat!("plars/", env!("CARGO_PKG_VERSION"));
+pub const DOCS_URL: &str = "https://typst.app/docs/";
 
 pub fn find_tinymist(configured: &str) -> Option<String> {
     let env = std::env::var("PLARS_TINYMIST").unwrap_or_default();

@@ -191,13 +191,13 @@ fn date(ts: i64) -> String {
 
 // --------------------------------------------------------------- network
 
-fn fetch(url: &str) -> std::io::Result<Vec<u8>> {
+pub fn fetch(url: &str) -> std::io::Result<Vec<u8>> {
     static DOWNLOADER: LazyLock<SystemDownloader> = LazyLock::new(|| SystemDownloader::new(USER_AGENT));
     DOWNLOADER.download(&(), url)
 }
 
 /// Run `work` on gio's I/O thread pool, then `done` with its result here.
-fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {
+pub fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {
     glib::spawn_future_local(async move {
         if let Ok(v) = gio::spawn_blocking(work).await {
             done(v);
@@ -205,7 +205,7 @@ fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static, done
     });
 }
 
-fn cache_dir() -> PathBuf {
+pub fn cache_dir() -> PathBuf {
     glib::user_cache_dir().join("plars")
 }
 

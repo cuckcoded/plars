@@ -274,9 +274,24 @@ impl Window {
                 p.goto_lsp(l, c, true);
             }
         });
-        self.sidebar_stack.add_titled_with_icon(&self.file_tree.root, Some("files"), "Files", "folder-symbolic");
-        self.sidebar_stack.add_titled_with_icon(&outline.root, Some("outline"), "Outline", "view-list-bullet-symbolic");
-        self.sidebar_stack.add_titled_with_icon(&self.search.root, Some("search"), "Search", "system-search-symbolic");
+        let w = self.weak();
+        let symbols = crate::symbols::symbol_library(move |name, glyph| {
+            if let Some(p) = w.upgrade().and_then(|w| w.current_page()) {
+                p.insert_symbol(name, glyph);
+            }
+        });
+        let w = self.weak();
+        let docs = crate::docindex::docs_index(move |url| {
+            if let Some(w) = w.upgrade() {
+                w.show_docs(url);
+            }
+        });
+        let tabs: [gtk::Widget; 5] = [self.file_tree.root.clone().upcast(), outline.root.clone().upcast(),
+                                      self.search.root.clone().upcast(), symbols, docs];
+        for ((name, title, icon), child) in crate::sidebar::TABS.into_iter().zip(tabs) {
+            self.sidebar_stack.add_titled_with_icon(&child, Some(name), title, icon);
+        }
+        self.apply_sidebar_tabs();
         *self.outline.borrow_mut() = Some(outline);
         let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
         side.append(&adw::InlineViewSwitcher::builder()
@@ -519,7 +534,7 @@ impl Window {
         add("toggle-panel", |w| w.bottom.set_visible(!w.bottom.is_visible()));
         add("toggle-preview", |w| w.preview_btn.set_active(!w.preview_btn.is_active()));
         add("export-as", |w| w.export_pdf_as());
-        add("docs", |w| w.show_docs());
+        add("docs", |w| w.show_docs(crate::util::DOCS_URL));
         add("restart-lsp", |w| {
             let root = w.project_root().unwrap_or_else(glib::home_dir);
             w.start_lsp(&root)
@@ -1342,6 +1357,9 @@ impl Window {
     }
 
     fn show_project_search(&self) {
+        if self.settings.get().hidden_sidebar_tabs.iter().any(|t| t == "search") {
+            return; // turned off in Preferences
+        }
         self.sidebar_btn.set_active(true);
         self.sidebar_stack.set_visible_child_name("search");
         if let Some((s, e)) = self.current_page().and_then(|p| p.buffer.selection_bounds()) {
@@ -1722,16 +1740,23 @@ impl Window {
         self.panel_stack.set_visible_child_name(name);
     }
 
+    /// Typst's documentation at `uri` (a typst.app/docs page).
     #[cfg(not(feature = "webkit"))]
-    fn show_docs(self: &Rc<Self>) {
-        gtk::UriLauncher::new("https://typst.app/docs/").launch(Some(&self.widget), gio::Cancellable::NONE, |_| {});
+    fn show_docs(self: &Rc<Self>, uri: &str) {
+        gtk::UriLauncher::new(uri).launch(Some(&self.widget), gio::Cancellable::NONE, |_| {});
     }
 
+    /// Typst's documentation at `uri` (a typst.app/docs page).
     #[cfg(feature = "webkit")]
-    fn show_docs(self: &Rc<Self>) {
+    fn show_docs(self: &Rc<Self>, uri: &str) {
         let existing = self.docs.borrow().clone();
+        if let Some(web) = existing.as_ref().and_then(|d| d.content()).and_downcast::<adw::ToolbarView>()
+            .and_then(|t| t.content()).and_downcast::<webkit6::WebView>()
+        {
+            webkit6::prelude::WebViewExt::load_uri(&web, uri);
+        }
         let docs = existing.unwrap_or_else(|| {
-            let d = crate::dialogs::docs_window(&self.widget);
+            let d = crate::dialogs::docs_window(&self.widget, uri);
             let w = self.weak();
             d.connect_close_request(move |_| {
                 if let Some(win) = w.upgrade() {
@@ -1838,8 +1863,26 @@ impl Window {
         }));
     }
 
+    /// Show the sidebar tabs that aren't turned off in Preferences.
+    fn apply_sidebar_tabs(&self) {
+        let hidden = self.settings.get().hidden_sidebar_tabs.clone();
+        for (name, _, _) in crate::sidebar::TABS {
+            if let Some(child) = self.sidebar_stack.child_by_name(name) {
+                self.sidebar_stack.page(&child).set_visible(!hidden.iter().any(|h| h == name));
+            }
+        }
+        // the stack doesn't always move off a page that's hidden while shown
+        let st = &self.sidebar_stack;
+        if st.visible_child().is_some_and(|c| !st.page(&c).is_visible()) {
+            if let Some((name, _, _)) = crate::sidebar::TABS.iter().find(|(n, _, _)| !hidden.iter().any(|h| h == n)) {
+                st.set_visible_child_name(name);
+            }
+        }
+    }
+
     fn on_setting(self: &Rc<Self>, key: &str) {
         match key {
+            "hidden_sidebar_tabs" => self.apply_sidebar_tabs(),
             "font_family" | "font_size" => apply_font_css(&self.settings),
             "tinymist_path" => {
                 let root = self.project_root().unwrap_or_else(glib::home_dir);

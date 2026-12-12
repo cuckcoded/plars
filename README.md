@@ -77,6 +77,9 @@ tinymist log panel to stderr.
 | New project from a Universe or local template | typst-kit fetches the package into Typst's cache, then its template folder is copied, as `typst init` does |
 | Local packages and download cache (*Typst Universe → On This Computer*) | lists Typst's package data and cache folders; scaffold a new package or template, copy a package folder in, open it, trash it, remove downloads |
 | Typst documentation window | WebKit on typst.app/docs |
+| Symbols tab: every `sym` and `emoji` symbol, searchable by name, grouped by kind; a click inserts it written for the cursor's place (`#sym.arrow.r` in markup, `arrow.r` in math, `sym.arrow.r` in code, the character in strings and comments) | the symbols of Typst's own library; the place from typst-syntax's parse tree; kinds from Unicode blocks |
+| Documentation tab: the docs' table of contents, searchable; a click opens the page | the navigation of typst.app/docs, kept for a week and for offline use |
+| Choose which sidebar tabs show (*Preferences → Editor → Sidebar Tabs*) | the tabs turned off are kept in `hidden_sidebar_tabs`, so new tabs show up |
 | Keymaps: Plars, VS Code, JetBrains, Sublime Text, Emacs, Vim | `keymap.rs` tables with multi-key sequences (`Ctrl+K Ctrl+C`, `C-x C-s`); Vim via `GtkSourceVimIMContext`. On macOS the tables' Ctrl becomes Command (GTK reports it as Meta), except in the Emacs keymap |
 | Multiple carets, block selection | add next match / all matches, caret column above/below (VS Code: Ctrl+Shift+↑/↓), Alt+Click, middle-button or Shift+Alt drag for a block selection, split selection; typing, completion, paste and line commands apply at every caret |
 | Themes, font settings | style schemes |
@@ -100,6 +103,8 @@ src/
   pageview.rs   built-in preview: page images, zoom, visible-page rendering
   render.rs     built-in preview: Typst World, compile/render worker thread
   sidebar.rs    file tree, outline, project search
+  symbols.rs    Symbols tab
+  docindex.rs   Documentation tab
   universe.rs   Typst Universe browser, bookmarks, local packages and download cache
   panels.rs     problems + server log
   dialogs.rs    preferences, new project from a template, docs window
