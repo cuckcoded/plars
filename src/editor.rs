@@ -20,7 +20,7 @@ pub use carets::PlarsView;
 
 use crate::lsp::Lsp;
 use crate::settings::Settings;
-use crate::util::{apply_text_edits, is_typst, iter_at_lsp, lsp_position, markdown_to_pango, range_iters};
+use crate::util::{apply_text_edits, is_typst, iter_at_lsp, lsp_position, markdown_blocks, markdown_to_pango, range_iters, MdBlock};
 
 pub enum PageEvent {
     Modified,
@@ -189,22 +189,17 @@ mod imp {
             display: &sourceview5::HoverDisplay,
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), glib::Error>> + 'static>> {
             let page = self.page.borrow().upgrade();
-            let it = context.bounds().map(|(s, _)| s);
+            // the character under the pointer: the context's bounds reach back to the previous
+            // space, which is often the `#` starting the line, where tinymist has nothing to say
+            let it = context.iter();
             let display = display.clone();
             Box::pin(async move {
                 let nothing = || Err(glib::Error::new(gio::IOErrorEnum::NotFound, "nothing to show"));
                 let (Some(page), Some(it)) = (page, it) else { return nothing() };
-                let mut shown = false;
-                for d in page.diagnostics_at(&it) {
-                    let err = d["severity"].as_i64().unwrap_or(1) == 1;
-                    let label = gtk::Label::builder()
-                        .label(format!("{}: {}", if err { "Error" } else { "Warning" }, d["message"].as_str().unwrap_or("")))
-                        .wrap(true).xalign(0.0).max_width_chars(80).selectable(true).build();
-                    label.add_css_class(if err { "error" } else { "warning" });
-                    display.append(&label);
-                    shown = true;
-                }
+                let diags = page.diagnostics_at(&it);
+                let mut docs = String::new();
                 if let (Some(lsp), true) = (page.lsp(), page.is_typst()) {
+                    page.flush_changes();
                     let params = json!({ "textDocument": { "uri": page.uri() },
                                          "position": lsp_position(&page.buffer, &it) });
                     let (tx, rx) = async_channel::bounded(1);
@@ -212,7 +207,7 @@ mod imp {
                         let _ = tx.send_blocking(r);
                     });
                     let result = rx.recv().await.ok().and_then(Result::ok).unwrap_or(Value::Null);
-                    let text = match &result["contents"] {
+                    docs = match &result["contents"] {
                         Value::String(s) => s.clone(),
                         Value::Object(o) => o.get("value").and_then(Value::as_str).unwrap_or("").into(),
                         Value::Array(a) => a
@@ -222,14 +217,12 @@ mod imp {
                             .join("\n\n"),
                         _ => String::new(),
                     };
-                    if !text.trim().is_empty() {
-                        let label = gtk::Label::builder().wrap(true).xalign(0.0).max_width_chars(80).selectable(true).build();
-                        label.set_markup(&markdown_to_pango(&text));
-                        display.append(&label);
-                        shown = true;
-                    }
                 }
-                if shown { Ok(()) } else { nothing() }
+                if diags.is_empty() && docs.trim().is_empty() {
+                    return nothing();
+                }
+                display.append(&super::hover_view(&diags, &docs));
+                Ok(())
             })
         }
     }
@@ -296,6 +289,97 @@ fn kind_icon(kind: Option<i64>) -> &'static str {
     }
 }
 
+// ------------------------------------------------------------- hover view
+
+thread_local!(static HOVER_CSS: gtk::CssProvider = {
+    let p = gtk::CssProvider::new();
+    // GtkSourceView draws the popup in the window colour with a faint shadow,
+    // which barely stands out from the editor: give it a popover's look
+    p.load_from_string(
+        "GtkSourceAssistant.hover-assistant {\
+           background: var(--popover-bg-color); color: var(--popover-fg-color);\
+           box-shadow: 0 0 0 1px var(--border-color), 0 4px 16px 2px alpha(black, 0.25); }\
+         .plars-hover .code { background-color: alpha(currentColor, 0.07); border-radius: 6px; padding: 6px 8px; }");
+    gtk::style_context_add_provider_for_display(&gdk::Display::default().unwrap(), &p,
+        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    p
+});
+
+/// The hover popup's content: the problems under the pointer, then
+/// tinymist's docs (signature, text, examples), which scroll when long.
+fn hover_view(diags: &[Value], docs: &str) -> gtk::Widget {
+    HOVER_CSS.with(|_| {});
+    let label = |markup: &str, classes: &[&str]| {
+        let l = gtk::Label::builder()
+            .xalign(0.0).wrap(true).wrap_mode(pango::WrapMode::WordChar).max_width_chars(72)
+            .selectable(true).css_classes(classes).build();
+        l.set_markup(markup);
+        l
+    };
+    let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8)
+        .margin_start(10).margin_end(10).margin_top(8).margin_bottom(8).css_classes(["plars-hover"]).build();
+    for d in diags {
+        let err = d["severity"].as_i64().unwrap_or(1) == 1;
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let icon = gtk::Image::builder()
+            .icon_name(if err { "dialog-error-symbolic" } else { "dialog-warning-symbolic" })
+            .tooltip_text(if err { "Error" } else { "Warning" })
+            .css_classes([if err { "error" } else { "warning" }])
+            .valign(gtk::Align::Start).build();
+        row.append(&icon);
+        row.append(&label(&glib::markup_escape_text(d["message"].as_str().unwrap_or("")), &[]));
+        root.append(&row);
+    }
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    for block in markdown_blocks(docs) {
+        match block {
+            MdBlock::Text(t) => content.append(&label(&t, &[])),
+            MdBlock::Code(c) => content.append(&code_view(&c)),
+            MdBlock::Rule if content.first_child().is_some() => content.append(&gtk::Separator::new(gtk::Orientation::Horizontal)),
+            MdBlock::Rule => {}
+        }
+    }
+    if content.first_child().is_some() {
+        if !diags.is_empty() {
+            root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        // scrolling inside the popup scrolls the docs; elsewhere it closes the popup
+        root.append(&gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true).propagate_natural_height(true).max_content_height(420)
+            .child(&content).build());
+    }
+    root.upcast()
+}
+
+/// A code block of a hover. A long one, like the signature of `text` with its
+/// 40 parameters, shows its first lines and the rest on request, so the
+/// description below stays in sight.
+fn code_view(code: &str) -> gtk::Widget {
+    const SHOWN: usize = 12;
+    let text = gtk::Label::builder()
+        .xalign(0.0).wrap(true).wrap_mode(pango::WrapMode::WordChar).max_width_chars(72)
+        .selectable(true).css_classes(["monospace"]).build();
+    let bx = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["code"]).build();
+    bx.append(&text);
+    let lines: Vec<&str> = code.lines().collect();
+    if lines.len() <= SHOWN + 3 {
+        text.set_label(code);
+        return bx.upcast();
+    }
+    text.set_label(&format!("{}\n…", lines[..SHOWN].join("\n")));
+    let all = gtk::Button::builder()
+        .label(format!("Show all {} lines", lines.len()))
+        .halign(gtk::Align::Start).css_classes(["flat", "caption"]).build();
+    let code = code.to_owned();
+    all.connect_clicked(move |b| {
+        text.set_label(&code);
+        b.set_visible(false);
+    });
+    bx.append(&all);
+    bx.upcast()
+}
+
 // --------------------------------------------------------------- the page
 
 pub struct EditorPage {
@@ -307,6 +391,8 @@ pub struct EditorPage {
     settings: Rc<Settings>,
     lsp: RefCell<Option<Rc<Lsp>>>,
     version: Cell<i64>,
+    /// Edited since tinymist last got the text.
+    dirty: Cell<bool>,
     diagnostics: RefCell<Vec<Value>>,
     change_timer: RefCell<Option<glib::SourceId>>,
     autosave_timer: RefCell<Option<glib::SourceId>>,
@@ -397,6 +483,7 @@ impl EditorPage {
             settings,
             lsp: RefCell::new(None),
             version: Cell::new(0),
+            dirty: Cell::new(false),
             diagnostics: RefCell::new(Vec::new()),
             change_timer: RefCell::new(None),
             autosave_timer: RefCell::new(None),
@@ -685,9 +772,7 @@ impl EditorPage {
 
     pub fn save(&self) -> std::io::Result<()> {
         let path = self.path();
-        let tmp = path.with_extension("plars-tmp");
-        std::fs::write(&tmp, self.text())?;
-        std::fs::rename(&tmp, &path)?;
+        crate::util::write_atomic(&path, self.text().as_bytes())?;
         self.buffer.set_modified(false);
         self.saved_mtime.set(mtime(&path));
         if let (Some(lsp), true) = (self.lsp(), self.is_typst()) {
@@ -726,6 +811,7 @@ impl EditorPage {
     }
 
     fn on_changed(self: &Rc<Self>) {
+        self.dirty.set(true);
         if let Some(id) = self.change_timer.borrow_mut().take() {
             id.remove();
         }
@@ -745,7 +831,7 @@ impl EditorPage {
                 if let Some(p) = w.upgrade() {
                     p.autosave_timer.borrow_mut().take();
                     if p.modified() {
-                        let _ = p.save();
+                        p.emit(PageEvent::Save); // the window saves it and shows any error
                     }
                 }
             }));
@@ -756,6 +842,9 @@ impl EditorPage {
     pub fn flush_changes(&self) {
         if let Some(id) = self.change_timer.borrow_mut().take() {
             id.remove();
+        }
+        if !self.dirty.replace(false) {
+            return; // tinymist already has this text; resending makes it check the document again
         }
         if let (Some(lsp), true) = (self.lsp(), self.is_typst()) {
             self.version.set(self.version.get() + 1);
@@ -821,13 +910,17 @@ impl EditorPage {
         *self.diagnostics.borrow_mut() = diags;
     }
 
+    /// The diagnostics whose underline covers the character at `it`.
     fn diagnostics_at(&self, it: &gtk::TextIter) -> Vec<Value> {
         self.diagnostics
             .borrow()
             .iter()
             .filter(|d| {
-                let (s, e) = range_iters(&self.buffer, &d["range"]);
-                s <= *it && *it <= e
+                let (s, mut e) = range_iters(&self.buffer, &d["range"]);
+                if s == e {
+                    e.forward_char(); // drawn one character wide, see set_diagnostics
+                }
+                s <= *it && *it < e
             })
             .cloned()
             .collect()

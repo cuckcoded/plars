@@ -1,6 +1,6 @@
-//! Preferences, new-project-from-template, and the Typst documentation window.
+//! Preferences, new project from a template, and the Typst documentation window.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -9,26 +9,6 @@ use gtk::{gio, glib};
 use webkit6::prelude::*;
 
 use crate::settings::Settings;
-
-/// A few popular templates on Typst Universe (https://typst.app/universe).
-const TEMPLATES: &[(&str, &str)] = &[
-    ("charged-ieee", "IEEE-style conference paper"),
-    ("basic-resume", "Simple résumé / CV"),
-    ("elsearticle", "Elsevier journal article"),
-    ("diatypst", "Slides"),
-    ("touying", "Presentation slides"),
-    ("ilm", "Non-fiction book"),
-    ("graceful-genetics", "Genetics journal article"),
-    ("splendid-mdpi", "MDPI journal article"),
-    ("unequivocal-ams", "AMS mathematics paper"),
-    ("bamdone-rebuttal", "Paper review rebuttal"),
-    ("classy-german-invoice", "Invoice (German)"),
-    ("cram-snap", "Cheat sheet"),
-    ("dashing-dept-news", "Department newsletter"),
-    ("fireside", "Letter"),
-    ("red-agora", "Report / thesis cover"),
-    ("grape-suite", "Exercise sheets, seminar papers"),
-];
 
 pub fn preferences(settings: &Rc<Settings>) -> adw::PreferencesDialog {
     let dlg = adw::PreferencesDialog::builder().title("Preferences").search_enabled(true).build();
@@ -179,60 +159,31 @@ pub fn preferences(settings: &Rc<Settings>) -> adw::PreferencesDialog {
     dlg
 }
 
-/// Pick a Typst Universe template, a parent folder and a name, then `typst init`
-/// (or tinymist's `doInitTemplate` when the typst CLI isn't installed).
-pub fn template_dialog(win: &Rc<crate::window::Window>) -> adw::Dialog {
-    let dlg = adw::Dialog::builder().title("New Project from Template").content_width(520).content_height(640).build();
+/// Name and place a new project made from template `spec` (`@preview/name:1.0.0`,
+/// `@local/…`; without a version, the newest), then open it in `win`.
+pub fn new_project_dialog(win: &Rc<crate::window::Window>, spec: &str, name: &str) -> adw::Dialog {
+    let dlg = adw::Dialog::builder().title("New Project from Template").content_width(480).build();
     let tv = adw::ToolbarView::new();
     let header = adw::HeaderBar::new();
-    let create = gtk::Button::builder().label("Create").css_classes(["suggested-action"]).sensitive(false).build();
+    let create = gtk::Button::builder().label("Create").css_classes(["suggested-action"]).build();
     header.pack_end(&create);
     tv.add_top_bar(&header);
 
     let page = adw::PreferencesPage::new();
-    let g1 = adw::PreferencesGroup::builder()
-        .title("Template")
-        .description("Downloaded from Typst Universe")
-        .build();
-    let spec = adw::EntryRow::builder().title("Package (e.g. @preview/charged-ieee)").build();
-    g1.add(&spec);
-    let search = gtk::SearchEntry::builder().placeholder_text("Search templates").margin_top(6).build();
-    g1.add(&search);
-    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).margin_top(6).build();
-    let name = adw::EntryRow::builder().title("Project name").build();
-    for (n, desc) in TEMPLATES {
-        let row = adw::ActionRow::builder().title(*n).subtitle(*desc).activatable(true).build();
-        let (spec, name) = (spec.clone(), name.clone());
-        row.connect_activated(move |_| {
-            spec.set_text(&format!("@preview/{n}"));
-            if name.text().is_empty() {
-                name.set_text(n);
-            }
-        });
-        list.append(&row);
-    }
-    let s = search.clone();
-    list.set_filter_func(move |row| {
-        let q = s.text().to_lowercase();
-        let row = row.downcast_ref::<adw::ActionRow>().unwrap();
-        q.is_empty() || row.title().to_lowercase().contains(&q) || row.subtitle().is_some_and(|t| t.to_lowercase().contains(&q))
-    });
-    let l = list.clone();
-    search.connect_search_changed(move |_| l.invalidate_filter());
-    g1.add(&list);
-    page.add(&g1);
-
-    let g2 = adw::PreferencesGroup::builder().title("Location").build();
-    g2.add(&name);
+    let group = adw::PreferencesGroup::new();
+    let spec = adw::EntryRow::builder().title("Template").text(spec).build();
+    let name = adw::EntryRow::builder().title("Project name").text(name).build();
+    group.add(&spec);
+    group.add(&name);
     let parent = Rc::new(std::cell::RefCell::new(glib::home_dir()));
     let loc = adw::ActionRow::builder().title("Create in").subtitle(parent.borrow().to_string_lossy()).activatable(true).build();
     loc.add_suffix(&gtk::Image::from_icon_name("folder-open-symbolic"));
-    let (p, w) = (parent.clone(), Rc::downgrade(win));
+    let (p, d) = (parent.clone(), dlg.downgrade());
     loc.connect_activated(move |row| {
         let (p, row) = (p.clone(), row.clone());
-        let Some(win) = w.upgrade() else { return };
+        let root = d.upgrade().and_then(|d| d.root()).and_downcast::<gtk::Window>();
         gtk::FileDialog::builder().title("Choose where to create the project").build().select_folder(
-            Some(&win.widget),
+            root.as_ref(),
             gio::Cancellable::NONE,
             move |res| {
                 if let Some(path) = res.ok().and_then(|f| f.path()) {
@@ -242,83 +193,82 @@ pub fn template_dialog(win: &Rc<crate::window::Window>) -> adw::Dialog {
             },
         );
     });
-    g2.add(&loc);
-    page.add(&g2);
+    group.add(&loc);
+    page.add(&group);
     let spinner = adw::Spinner::builder().visible(false).height_request(32).margin_bottom(12).build();
     tv.set_content(Some(&page));
     tv.add_bottom_bar(&spinner);
-    dlg.set_child(Some(&tv));
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&tv));
+    dlg.set_child(Some(&toasts));
 
     let validate = {
         let (spec, name, create) = (spec.clone(), name.clone(), create.clone());
         move || create.set_sensitive(!spec.text().trim().is_empty() && !name.text().trim().is_empty())
     };
+    validate();
     let v = validate.clone();
     spec.connect_changed(move |_| v());
-    let v = validate.clone();
-    name.connect_changed(move |_| v());
+    name.connect_changed(move |_| validate());
 
     let (w, d) = (Rc::downgrade(win), dlg.downgrade());
     create.connect_clicked(move |btn| {
-        let Some(win) = w.upgrade() else { return };
         let mut spec_s = spec.text().trim().to_owned();
         if !spec_s.starts_with('@') {
             spec_s = format!("@preview/{spec_s}");
         }
         let dest = parent.borrow().join(name.text().trim());
         if dest.exists() {
-            win.toast(&format!("{} already exists", dest.display()));
+            toasts.add_toast(adw::Toast::new(&format!("{} already exists", dest.display())));
             return;
         }
         spinner.set_visible(true);
         btn.set_sensitive(false);
-        let (spinner, btn, d, w) = (spinner.clone(), btn.clone(), d.clone(), w.clone());
-        let finish = move |error: Option<String>, dest: PathBuf| {
+        let (spinner, btn, toasts, d, w) = (spinner.clone(), btn.clone(), toasts.clone(), d.clone(), w.clone());
+        let to = dest.clone();
+        glib::spawn_future_local(async move {
+            let res = gio::spawn_blocking(move || init_template(&spec_s, &to)).await
+                .unwrap_or_else(|_| Err("Creating the project failed".into()));
             spinner.set_visible(false);
             btn.set_sensitive(true);
-            let Some(win) = w.upgrade() else { return };
-            match error {
-                Some(e) => win.toast(e.trim().lines().last().unwrap_or("Failed")),
-                None => {
+            match res {
+                Err(e) => toasts.add_toast(adw::Toast::builder().title(e).timeout(10).build()),
+                Ok(()) => {
                     if let Some(d) = d.upgrade() {
                         d.close();
                     }
-                    win.open_folder(&dest, true);
+                    if let Some(win) = w.upgrade() {
+                        win.open_folder(&dest, true);
+                        win.widget.present();
+                    }
                 }
             }
-        };
-        init_template(&win, &spec_s, &dest, finish);
+        });
     });
     dlg
 }
 
-fn init_template(win: &crate::window::Window, spec: &str, dest: &Path, finish: impl Fn(Option<String>, PathBuf) + 'static) {
-    let dest = dest.to_path_buf();
-    let typst = std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join("typst")).find(|p| p.is_file()));
-    if let Some(typst) = typst {
-        let argv = [typst.as_os_str(), "init".as_ref(), spec.as_ref(), dest.as_os_str()];
-        match gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_MERGE) {
-            Ok(proc) => {
-                let p = proc.clone();
-                proc.communicate_utf8_async(None, gio::Cancellable::NONE, move |res| {
-                    let out = res.ok().and_then(|(o, _)| o).map(|s| s.to_string()).unwrap_or_default();
-                    if p.is_successful() {
-                        finish(None, dest)
-                    } else {
-                        finish(Some(if out.is_empty() { "typst init failed".into() } else { out }), dest)
-                    }
-                })
-            }
-            Err(e) => finish(Some(e.to_string()), dest),
+/// What `typst init` does: fetch the package into Typst's package cache
+/// (or find it among the local packages) and copy its template folder to `dest`.
+pub fn init_template(spec: &str, dest: &Path) -> Result<(), String> {
+    use typst::syntax::package::{PackageSpec, VersionlessPackageSpec};
+    let packages = typst_kit::packages::SystemPackages::new(
+        typst_kit::downloader::SystemDownloader::new(crate::util::USER_AGENT));
+    let spec = match spec.parse::<PackageSpec>() {
+        Ok(s) => s,
+        Err(_) => {
+            let v = spec.parse::<VersionlessPackageSpec>().map_err(|e| e.to_string())?;
+            let version = packages.latest_version(&v).map_err(|e| e.to_string())?;
+            v.at(version)
         }
-    } else if let Some(lsp) = win.lsp() {
-        lsp.command("tinymist.doInitTemplate", serde_json::json!([spec, dest]), move |r| {
-            finish(r.err().map(|e| e["message"].as_str().unwrap_or("failed").to_owned()), dest)
-        });
-    } else {
-        finish(Some("Neither typst nor tinymist is available".into()), dest);
-    }
+    };
+    let root = packages.obtain(&spec).map_err(|e| e.to_string())?;
+    let manifest = std::fs::read_to_string(root.path().join("typst.toml")).map_err(|e| e.to_string())?;
+    let manifest: toml::Table = manifest.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    let dir = manifest.get("template").and_then(|t| t.get("path")).and_then(|p| p.as_str())
+        .ok_or_else(|| format!("{spec} is not a template"))?;
+    crate::util::copy_all(&gio::File::for_path(root.path().join(dir)), &gio::File::for_path(dest))
+        .map_err(|e| e.message().to_owned())
 }
 
 #[cfg(feature = "webkit")]

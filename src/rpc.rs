@@ -124,3 +124,20 @@ fn read_frame(reader: &mut impl BufRead) -> Option<Value> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn read_frame_skips_what_it_cannot_read() {
+        let mut input: &[u8] = b"Content-Length: 7\r\n\r\n{\"a\":1}\
+            Content-Type: application/json\r\ncontent-length: 3\r\n\r\nbad\
+            \r\nContent-Length: 2\r\n\r\n[]";
+        assert_eq!(read_frame(&mut input), Some(json!({ "a": 1 })));
+        // an unknown header, a lowercase length, a body that isn't JSON, a frame without a length
+        assert_eq!(read_frame(&mut input), Some(json!([])));
+        assert_eq!(read_frame(&mut input), None);
+    }
+}

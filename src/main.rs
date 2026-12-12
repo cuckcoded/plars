@@ -17,6 +17,7 @@ mod render;
 mod rpc;
 mod settings;
 mod sidebar;
+mod universe;
 mod util;
 mod window;
 
@@ -167,12 +168,12 @@ fn main() -> glib::ExitCode {
 fn about() -> adw::AboutDialog {
     adw::AboutDialog::builder()
         .application_name("Plars")
-        .application_icon("accessories-text-editor")
+        .application_icon(APP_ID)
         .version(env!("CARGO_PKG_VERSION"))
         .developer_name("Plars contributors")
-        .comments("A GTK4 Typst editor with live preview, diagnostics and a debugger, all powered by \
-                   tinymist.")
-        .website("https://github.com/Myriad-Dreamin/tinymist")
+        .comments("A GTK4 Typst editor with a built-in live preview, and diagnostics, export and a \
+                   debugger from tinymist.")
+        .website("https://github.com/eliavandini/plars")
         .license_type(gtk::License::MitX11)
         .build()
 }

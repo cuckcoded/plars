@@ -1,0 +1,51 @@
+app-id: io.github.plars.Plars
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: plars
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Typst Universe, package downloads, tinymist's preview server
+  - --share=network
+  # projects live anywhere in the home folder
+  - --filesystem=home
+
+modules:
+  # the language server, export and debugger; the host's tinymist isn't visible in the sandbox
+  - name: tinymist
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 tinymist /app/bin/tinymist
+    sources:
+      - type: file
+        url: https://github.com/Myriad-Dreamin/tinymist/releases/download/v0.15.14/tinymist-linux-x64
+        sha256: 703486bbe46564b376f52ea8189affdae8d78ddb2d9620461d708b3a9bba43cb
+        dest-filename: tinymist
+
+  - name: plars
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/plars/cargo
+      # shortcut: cargo downloads the crates during the build; Flathub would need them vendored (flatpak-cargo-generator)
+      build-args:
+        - --share=network
+    build-commands:
+      - cargo build --release --locked
+      - install -Dm755 target/release/plars /app/bin/plars
+      - install -Dm644 data/language-specs/typst.lang /app/share/plars/language-specs/typst.lang
+      - install -Dm644 data/applications/io.github.plars.Plars.desktop /app/share/applications/io.github.plars.Plars.desktop
+      - install -Dm644 data/icons/io.github.plars.Plars.svg /app/share/icons/hicolor/scalable/apps/io.github.plars.Plars.svg
+    sources:
+      - type: dir
+        path: .
+        skip:
+          - target
+          - .flatpak-builder
+          - build-flatpak

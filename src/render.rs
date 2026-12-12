@@ -167,6 +167,8 @@ impl Worker {
         }
         let world = self.world.as_ref().unwrap();
         let result = typst::compile::<PagedDocument>(world);
+        // drop memoized results unused for 10 compiles, as `typst watch` does; else memory grows with every edit
+        typst::comemo::evict(10);
         match result.output {
             Ok(doc) => {
                 let pages = doc.pages().iter()
@@ -292,7 +294,7 @@ struct PlarsWorld {
 impl PlarsWorld {
     fn new(root: PathBuf, main: FileId, overlay: HashMap<PathBuf, String>, fonts: Arc<FontStore>,
            library: Arc<LazyHash<Library>>) -> PlarsWorld {
-        let packages = SystemPackages::new(SystemDownloader::new(concat!("plars/", env!("CARGO_PKG_VERSION"))));
+        let packages = SystemPackages::new(SystemDownloader::new(crate::util::USER_AGENT));
         let system = SystemFiles::new(FsRoot::new(root.clone()), packages);
         PlarsWorld {
             root,

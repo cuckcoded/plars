@@ -18,7 +18,7 @@ use crate::panels::{LogPanel, ProblemsPanel};
 use crate::preview::PreviewPane;
 use crate::settings::Settings;
 use crate::sidebar::{FileTree, Outline, ProjectSearch};
-use crate::util::{apply_text_edits, basename, find_tinymist, is_typst, lsp_position, path_to_uri, relative, uri_to_path};
+use crate::util::{apply_text_edits, basename, copy_all, find_tinymist, free_name, is_typst, lsp_position, path_to_uri, relative, uri_to_path};
 
 thread_local!(static FONT_CSS: gtk::CssProvider = {
     let p = gtk::CssProvider::new();
@@ -63,6 +63,7 @@ pub struct Window {
     detached: RefCell<Option<adw::Window>>,
     #[cfg_attr(not(feature = "webkit"), allow(dead_code))]
     docs: RefCell<Option<adw::Window>>,
+    universe: RefCell<Option<Rc<crate::universe::Universe>>>,
 
     toasts: adw::ToastOverlay,
     win_title: adw::WindowTitle,
@@ -88,6 +89,8 @@ pub struct Window {
 
     preview: PreviewPane,
     file_tree: Rc<FileTree>,
+    /// The path last cut in the file tree; pasting it moves instead of copies.
+    tree_cut: RefCell<Option<PathBuf>>,
     outline: RefCell<Option<Outline>>,
     search: Rc<ProjectSearch>,
     problems: RefCell<Option<Rc<ProblemsPanel>>>,
@@ -126,6 +129,7 @@ impl Window {
             force_close: Cell::new(false),
             detached: RefCell::default(),
             docs: RefCell::default(),
+            universe: RefCell::default(),
             toasts: adw::ToastOverlay::new(),
             win_title: adw::WindowTitle::new("Plars", ""),
             banner: adw::Banner::builder()
@@ -156,6 +160,7 @@ impl Window {
             lang_label: gtk::Label::builder().css_classes(["caption", "dim-label"]).build(),
             preview: PreviewPane::new(follow),
             file_tree: FileTree::new(),
+            tree_cut: RefCell::default(),
             outline: RefCell::default(),
             search: ProjectSearch::new(),
             problems: RefCell::default(),
@@ -240,7 +245,7 @@ impl Window {
         main_menu.append_section(None, &section(&[("Save", "win.save"), ("Save All", "win.save-all"),
             ("Reload from Disk", "win.reload"), ("Format Document", "win.format")]));
         main_menu.append_section(None, &section(&[("Find in Project", "win.find-project"),
-            ("Toggle Bottom Panel", "win.toggle-panel"), ("Typst Documentation", "win.docs")]));
+            ("Toggle Bottom Panel", "win.toggle-panel"), ("Typst Documentation", "win.docs"), ("Typst Universe", "win.universe")]));
         main_menu.append_section(None, &section(&[("Restart Language Server", "win.restart-lsp"),
             ("Preferences", "app.preferences"), ("Keyboard Shortcuts", "win.shortcuts"), ("About Plars", "app.about")]));
         header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&main_menu).tooltip_text("Main menu").build());
@@ -479,7 +484,8 @@ impl Window {
             let dir = w.default_new_dir();
             w.new_entry(dir, false)
         });
-        add("new-project", |w| crate::dialogs::template_dialog(w).present(Some(&w.widget)));
+        add("new-project", |w| w.show_universe(crate::universe::Shelf::Templates));
+        add("universe", |w| w.show_universe(crate::universe::Shelf::All));
         add("save", |w| {
             if let Some(p) = w.current_page() {
                 w.save_page(&p)
@@ -1098,14 +1104,47 @@ impl Window {
             "reveal" => gtk::FileLauncher::new(Some(&gio::File::for_path(path)))
                 .open_containing_folder(Some(&self.widget), gio::Cancellable::NONE, |_| {}),
             "trash" => {
-                if let Err(e) = gio::File::for_path(path).trash(gio::Cancellable::NONE) {
-                    self.toast(e.message());
-                    return;
+                // the file, or every open file inside the folder
+                let open: Vec<_> = self.pages.borrow().iter().filter(|p| p.path().starts_with(path)).cloned().collect();
+                let dirty: Vec<_> = open.iter().filter(|p| p.modified()).cloned().collect();
+                let (w, path) = (self.weak(), path.to_path_buf());
+                let trash = move |ok: bool| {
+                    let Some(win) = w.upgrade().filter(|_| ok) else { return };
+                    if let Err(e) = gio::File::for_path(&path).trash(gio::Cancellable::NONE) {
+                        win.toast(e.message());
+                        return;
+                    }
+                    for page in &open {
+                        page.buffer.set_modified(false); // saved or discarded above
+                        win.tab_view.close_page(&win.tab_of(page));
+                    }
+                };
+                if dirty.is_empty() {
+                    trash(true);
+                } else {
+                    self.confirm_unsaved(dirty, trash);
                 }
-                if let Some(page) = self.find_page(path) {
-                    page.buffer.set_modified(false);
-                    self.tab_view.close_page(&self.tab_of(&page));
-                }
+            }
+            "copy" | "cut" => {
+                let files = gdk::FileList::from_array(&[gio::File::for_path(path)]);
+                self.widget.clipboard().set_content(Some(&gdk::ContentProvider::for_value(&files.to_value()))).ok();
+                *self.tree_cut.borrow_mut() = (action == "cut").then(|| path.to_path_buf());
+            }
+            "paste" => {
+                let (w, dir) = (self.weak(), path.to_path_buf());
+                self.widget.clipboard().read_value_async(gdk::FileList::static_type(), glib::Priority::DEFAULT, gio::Cancellable::NONE, move |res| {
+                    let Some(win) = w.upgrade() else { return };
+                    let Some(files) = res.ok().and_then(|v| v.get::<gdk::FileList>().ok()) else {
+                        win.toast("No files to paste");
+                        return;
+                    };
+                    let srcs: Vec<PathBuf> = files.files().iter().filter_map(|f| f.path()).collect();
+                    let cut = win.tree_cut.take().is_some_and(|c| srcs == [c]);
+                    win.transfer(&srcs, &dir, cut);
+                    if cut {
+                        win.widget.clipboard().set_content(gdk::ContentProvider::NONE).ok(); // the cut path is gone now
+                    }
+                });
             }
             "rename" => {
                 let (w, old) = (self.weak(), path.to_path_buf());
@@ -1120,27 +1159,71 @@ impl Window {
                         win.toast(&e.to_string());
                         return;
                     }
-                    // the renamed file, or every open file inside a renamed folder
-                    let moved: Vec<_> = win.pages.borrow().iter().filter(|p| p.path().starts_with(&old)).cloned().collect();
-                    for page in moved {
-                        let path = page.path();
-                        let rest = path.strip_prefix(&old).expect("filtered by starts_with");
-                        let to = if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) };
-                        let lsp = page.lsp();
-                        page.detach_lsp();
-                        page.set_path(&to);
-                        page.attach_lsp(lsp);
-                        let tp = win.tab_of(&page);
-                        tp.set_title(&page.title());
-                        tp.set_tooltip(&to.to_string_lossy());
-                    }
-                    win.update_title();
+                    win.follow_move(&old, &new);
                     if win.current_page().is_some_and(|p| p.path() == new) {
                         win.file_tree.reveal(Some(&new));
                     }
                 });
             }
             _ => {}
+        }
+    }
+
+    /// Point open tabs and the main file at `old`, or inside it, to where it moved.
+    fn follow_move(self: &Rc<Self>, old: &Path, new: &Path) {
+        let to = |path: &Path| {
+            let rest = path.strip_prefix(old).ok()?;
+            Some(if rest.as_os_str().is_empty() { new.to_path_buf() } else { new.join(rest) })
+        };
+        let moved: Vec<_> = self.pages.borrow().iter().filter(|p| p.path().starts_with(old)).cloned().collect();
+        for page in moved {
+            let to = to(&page.path()).expect("filtered by starts_with");
+            let lsp = page.lsp();
+            page.detach_lsp();
+            page.set_path(&to);
+            page.attach_lsp(lsp);
+            let tp = self.tab_of(&page);
+            tp.set_title(&page.title());
+            tp.set_tooltip(&to.to_string_lossy());
+        }
+        let main = self.main_file.borrow().as_deref().and_then(to);
+        if main.is_some() {
+            self.set_main_file(main, false);
+        }
+        self.update_title();
+    }
+
+    /// Copy or move `srcs` into folder `dir`: from the file tree's clipboard
+    /// or a drop. A copy next to a namesake gets a free name; a move never
+    /// replaces anything.
+    // shortcut: runs on the main thread, so a huge copy freezes the window; go async if that bites
+    pub fn transfer(self: &Rc<Self>, srcs: &[PathBuf], dir: &Path, mv: bool) {
+        let mut last = None;
+        for src in srcs {
+            let Some(name) = src.file_name() else { continue };
+            if mv && (dir == src || src.parent() == Some(dir)) {
+                continue; // dropped onto itself or where it already is
+            }
+            if dir.starts_with(src) {
+                self.toast(&format!("Can't put {} inside itself", basename(src)));
+                continue;
+            }
+            let to = if mv { dir.join(name) } else { free_name(&dir.join(name)) };
+            let (from, dest) = (gio::File::for_path(src), gio::File::for_path(&to));
+            // shortcut: moving a folder to another file system fails (gio won't recurse); copy + delete if needed
+            let res = if mv { from.move_(&dest, gio::FileCopyFlags::NOFOLLOW_SYMLINKS, gio::Cancellable::NONE, None) } else { copy_all(&from, &dest) };
+            match res {
+                Ok(()) => {
+                    if mv {
+                        self.follow_move(src, &to);
+                    }
+                    last = Some(to);
+                }
+                Err(e) => self.toast(&format!("{}: {}", basename(src), e.message())),
+            }
+        }
+        if last.is_some() {
+            self.file_tree.reveal(last.as_deref());
         }
     }
 
@@ -1660,6 +1743,25 @@ impl Window {
             d
         });
         docs.present();
+    }
+
+    /// The Typst Universe browser, opened on `shelf`.
+    fn show_universe(self: &Rc<Self>, shelf: crate::universe::Shelf) {
+        let existing = self.universe.borrow().clone();
+        let u = existing.unwrap_or_else(|| {
+            let u = crate::universe::Universe::new(self, self.settings.clone());
+            let w = self.weak();
+            u.window.connect_close_request(move |_| {
+                if let Some(win) = w.upgrade() {
+                    win.universe.borrow_mut().take();
+                }
+                glib::Propagation::Proceed
+            });
+            *self.universe.borrow_mut() = Some(u.clone());
+            u
+        });
+        u.open_shelf(shelf);
+        u.window.present();
     }
 
     fn show_shortcuts(&self) {

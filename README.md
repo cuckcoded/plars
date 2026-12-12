@@ -1,21 +1,36 @@
 # Plars
 
-A GTK4 / libadwaita Typst editor written in Rust. Language intelligence, the live
-preview, export and the debugger all come from
-[tinymist](https://github.com/Myriad-Dreamin/tinymist). Alternatively, a
-built-in renderer (*Preferences → Typst → Built-in renderer*) compiles the
-document in-process with the `typst` crates and shows the pages as bitmaps.
+A GTK4 / libadwaita Typst editor written in Rust. The live preview is built in:
+it compiles the document in-process with the `typst` crates and shows the pages
+as bitmaps. Language intelligence, export and the debugger come from
+[tinymist](https://github.com/Myriad-Dreamin/tinymist), whose web preview can
+replace the built-in one (*Preferences → Typst → Built-in renderer*, off).
 
 ## Build & run
 
 Requirements (Arch package names): `gtk4 libadwaita gtksourceview5 webkitgtk-6.0`,
-a Rust toolchain, and `tinymist` (`sudo pacman -S tinymist`). The `typst` CLI is
-optional; it's used to create projects from templates.
+a Rust toolchain, and `tinymist` (`sudo pacman -S tinymist`).
 
 ```sh
 cargo run --release -- path/to/project     # or a .typ file
-make install                               # to ~/.local (PREFIX=... to change)
+./install.sh                               # checks dependencies, builds, installs to ~/.local
+PREFIX=/usr/local ./install.sh             # elsewhere; ./install.sh --uninstall removes it
 ```
+
+### Flatpak
+
+Each release has a `plars-x86_64.flatpak` with tinymist inside:
+`flatpak install --user plars-x86_64.flatpak`. To build and install it from
+this folder (needs `flatpak-builder` and Flathub):
+
+```sh
+flatpak-builder --user --install --install-deps-from=flathub --force-clean build-flatpak io.github.plars.Plars.yml
+```
+
+The Flatpak can open projects anywhere in your home folder. It keeps its own
+settings and Typst packages in `~/.var/app/io.github.plars.Plars`, so
+`@local` packages made outside it aren't visible there; make or add them
+under *Typst Universe → On This Computer*.
 
 ### macOS and Windows
 
@@ -31,18 +46,14 @@ cargo build --release --no-default-features
 ```
 
 Homebrew's GTK doesn't pull in an icon theme, so without `adwaita-icon-theme`
-most buttons show a "missing image" icon. The macOS release ships the theme
-inside `Plars.app` (`Contents/Resources/share/icons`), which Plars adds to
-GTK's icon search path at startup, so it doesn't need that formula. The
-bundle is put together by the CI's *Package* step from
-`data/macos/Info.plist` and `data/icons/io.github.plars.Plars.svg`. When
-started from Finder, Plars also looks for tinymist and typst in
-`/opt/homebrew/bin`, `/usr/local/bin`, `~/.cargo/bin` and `~/.local/bin`.
+most buttons show a "missing image" icon. When started from Finder, Plars
+also looks for tinymist and typst in `/opt/homebrew/bin`, `/usr/local/bin`,
+`~/.cargo/bin` and `~/.local/bin`. There are no macOS or Windows release
+builds.
 
-CI (`.github/workflows/build.yml`) builds all three platforms on every push.
-Pushing a `v*` tag publishes a GitHub release with a Linux tarball, a macOS
-`Plars.app` zip (needs the Homebrew GTK libraries) and a self-contained
-Windows zip.
+CI (`.github/workflows/build.yml`) builds and tests the Linux tarball and
+builds the Flatpak on every push. Pushing a `v*` tag publishes a GitHub
+release with both.
 
 If tinymist isn't on `$PATH`, set its location in *Preferences → Typst*, or
 run with `PLARS_TINYMIST=/path/to/tinymist`. `PLARS_DEBUG=1` mirrors the
@@ -62,7 +73,9 @@ tinymist log panel to stderr.
 | Outline ("On This Page") | `textDocument/documentSymbol` |
 | Export PDF / PNG / SVG (+ HTML, Markdown) | `tinymist.export*` |
 | Find / replace in file and in project | `GtkSourceSearchContext`, regex over project files |
-| New project from Typst Universe template | `typst init` (fallback `tinymist.doInitTemplate`) |
+| Typst Universe browser: search (`author:"Name"` too), sort, filter by category, discipline, recent updates and repository; package pages with README, version history, import line; bookmarks | `packages.typst.org/preview/index.json`, kept for a day and for offline use; READMEs from the typst/packages repository rendered with pulldown-cmark in WebKit (Markdown source without WebKit); WebP thumbnails decoded with `image` |
+| New project from a Universe or local template | typst-kit fetches the package into Typst's cache, then its template folder is copied, as `typst init` does |
+| Local packages and download cache (*Typst Universe → On This Computer*) | lists Typst's package data and cache folders; scaffold a new package or template, copy a package folder in, open it, trash it, remove downloads |
 | Typst documentation window | WebKit on typst.app/docs |
 | Keymaps: Plars, VS Code, JetBrains, Sublime Text, Emacs, Vim | `keymap.rs` tables with multi-key sequences (`Ctrl+K Ctrl+C`, `C-x C-s`); Vim via `GtkSourceVimIMContext`. On macOS the tables' Ctrl becomes Command (GTK reports it as Meta), except in the Emacs keymap |
 | Multiple carets, block selection | add next match / all matches, caret column above/below (VS Code: Ctrl+Shift+↑/↓), Alt+Click, middle-button or Shift+Alt drag for a block selection, split selection; typing, completion, paste and line commands apply at every caret |
@@ -87,8 +100,9 @@ src/
   pageview.rs   built-in preview: page images, zoom, visible-page rendering
   render.rs     built-in preview: Typst World, compile/render worker thread
   sidebar.rs    file tree, outline, project search
+  universe.rs   Typst Universe browser, bookmarks, local packages and download cache
   panels.rs     problems + server log
-  dialogs.rs    preferences, templates, docs window
+  dialogs.rs    preferences, new project from a template, docs window
   settings.rs   JSON settings in ~/.config/plars/settings.json
 ```
 

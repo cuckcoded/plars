@@ -238,6 +238,20 @@ impl FileTree {
                 t.popup(g.widget().as_ref().unwrap(), x, y, &path);
             });
             expander.add_controller(click);
+            // drag a row out to another app, or onto a folder in the tree
+            let drag = gtk::DragSource::builder().actions(gdk::DragAction::COPY | gdk::DragAction::MOVE).build();
+            let li = item.downgrade();
+            drag.connect_prepare(move |_, _, _| {
+                let row = li.upgrade()?.item().and_downcast::<gtk::TreeListRow>()?;
+                let file = row.item().and_downcast::<gio::FileInfo>().as_ref().and_then(file_of)?;
+                Some(gdk::ContentProvider::for_value(&gdk::FileList::from_array(&[file]).to_value()))
+            });
+            drag.connect_drag_begin(|src, _| {
+                if let Some(w) = src.widget() {
+                    src.set_icon(Some(&gtk::WidgetPaintable::new(Some(&w))), 0, 0);
+                }
+            });
+            expander.add_controller(drag);
             item.set_child(Some(&expander));
         });
         factory.connect_bind(|_, item| {
@@ -284,7 +298,78 @@ impl FileTree {
             let _ = g;
         });
         tree.list.add_controller(click);
+
+        // files dropped on a folder (or a file in it) go into that folder:
+        // moved within the tree, copied from other apps; Ctrl copies, Shift moves
+        let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+        fn action(t: &gtk::DropTarget) -> gdk::DragAction {
+            let state = t.current_event_state();
+            let internal = t.current_drop().is_some_and(|d| d.drag().is_some());
+            if state.contains(gdk::ModifierType::CONTROL_MASK) {
+                gdk::DragAction::COPY
+            } else if internal || state.contains(gdk::ModifierType::SHIFT_MASK) {
+                gdk::DragAction::MOVE
+            } else {
+                gdk::DragAction::COPY
+            }
+        }
+        drop.connect_enter(|t, _, _| action(t));
+        drop.connect_motion(|t, _, _| action(t));
+        let w = Rc::downgrade(&tree);
+        drop.connect_drop(move |t, value, x, y| {
+            let (Some(tree), Ok(files)) = (w.upgrade(), value.get::<gdk::FileList>()) else { return false };
+            let (Some(dir), Some(win)) = (tree.dir_at(x, y), tree.win.borrow().upgrade()) else { return false };
+            let srcs: Vec<PathBuf> = files.files().iter().filter_map(|f| f.path()).collect();
+            win.transfer(&srcs, &dir, action(t) == gdk::DragAction::MOVE);
+            true
+        });
+        tree.list.add_controller(drop);
+
+        let keys = gtk::EventControllerKey::new();
+        let w = Rc::downgrade(&tree);
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let (Some(t), ctrl) = (w.upgrade(), state.contains(gdk::ModifierType::CONTROL_MASK)) else { return glib::Propagation::Proceed };
+            let action = match key.to_lower() {
+                gdk::Key::Delete => "trash",
+                gdk::Key::c if ctrl => "copy",
+                gdk::Key::x if ctrl => "cut",
+                gdk::Key::v if ctrl => "paste",
+                _ => return glib::Propagation::Proceed,
+            };
+            let selected = t.selection.selected_item().and_downcast::<gtk::TreeListRow>()
+                .and_then(|r| r.item()).and_downcast::<gio::FileInfo>();
+            let path = match (&selected, action) {
+                (Some(info), "paste") if !is_dir(info) => file_of(info).and_then(|f| f.parent()).and_then(|f| f.path()),
+                (Some(info), _) => file_of(info).and_then(|f| f.path()),
+                (None, "paste") => t.project.borrow().clone(),
+                (None, _) => None,
+            };
+            if let (Some(path), Some(win)) = (path, t.win.borrow().upgrade()) {
+                win.tree_action(action, &path);
+            }
+            glib::Propagation::Stop
+        });
+        tree.list.add_controller(keys);
         tree
+    }
+
+    /// The folder a drop at `x`, `y` of the list goes into: the folder under
+    /// the pointer, the folder of the file under it, or the project root.
+    fn dir_at(&self, x: f64, y: f64) -> Option<PathBuf> {
+        let list = self.list.upcast_ref::<gtk::Widget>();
+        // climb to the row widget, whose child is our expander (its padding isn't)
+        let mut w = self.list.pick(x, y, gtk::PickFlags::DEFAULT);
+        while let Some(cur) = w.clone().filter(|c| c.parent().as_ref() != Some(list) && c != list) {
+            w = cur.parent();
+        }
+        let info = w.filter(|c| c != list)
+            .and_then(|r| r.first_child()).and_downcast::<gtk::TreeExpander>()
+            .and_then(|e| e.list_row()).and_then(|r| r.item()).and_downcast::<gio::FileInfo>();
+        match info {
+            Some(info) if is_dir(&info) => file_of(&info)?.path(),
+            Some(info) => file_of(&info)?.parent()?.path(),
+            None => self.project.borrow().clone(),
+        }
     }
 
     pub fn set_window(&self, w: Weak<Window>) {
@@ -360,12 +445,15 @@ impl FileTree {
         let s1 = gio::Menu::new();
         s1.append_item(&item("New File…", "new-file", &target));
         s1.append_item(&item("New Folder…", "new-folder", &target));
+        s1.append_item(&item("Paste", "paste", &target));
         menu.append_section(None, &s1);
         if Some(path) != self.project.borrow().as_deref() {
             let s2 = gio::Menu::new();
             if crate::util::is_typst(path) {
                 s2.append_item(&item("Set as Main File (Preview & Debug)", "set-main", path));
             }
+            s2.append_item(&item("Cut", "cut", path));
+            s2.append_item(&item("Copy", "copy", path));
             s2.append_item(&item("Rename…", "rename", path));
             s2.append_item(&item("Move to Trash", "trash", path));
             menu.append_section(None, &s2);
@@ -375,7 +463,7 @@ impl FileTree {
         menu.append_section(None, &s3);
 
         let group = gio::SimpleActionGroup::new();
-        for name in ["new-file", "new-folder", "set-main", "rename", "trash", "reveal"] {
+        for name in ["new-file", "new-folder", "paste", "set-main", "cut", "copy", "rename", "trash", "reveal"] {
             let act = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
             let w = self.win.borrow().clone();
             act.connect_activate(move |_, v| {
@@ -543,7 +631,8 @@ impl ProjectSearch {
         if self.word.is_active() {
             pat = format!(r"\b{pat}\b");
         }
-        match regex::RegexBuilder::new(&pat).case_insensitive(!self.case.is_active()).build() {
+        // multi_line: ^ and $ match at every line, both in the per-line search and the whole-file replace
+        match regex::RegexBuilder::new(&pat).case_insensitive(!self.case.is_active()).multi_line(true).build() {
             Ok(r) => Some(r),
             Err(e) => {
                 self.summary.set_label(&format!("Invalid pattern: {e}"));

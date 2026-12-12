@@ -28,6 +28,8 @@ pub struct Data {
     pub follow_cursor: bool,
     pub partial_rendering: bool,
     pub recent_projects: Vec<String>,
+    /// Typst Universe package names.
+    pub bookmarks: Vec<String>,
 }
 
 impl Default for Data {
@@ -45,10 +47,11 @@ impl Default for Data {
             tab_width: 2,
             tinymist_path: String::new(),
             preview_invert: "never".into(),
-            preview_renderer: "tinymist".into(),
+            preview_renderer: "bitmap".into(),
             follow_cursor: true,
             partial_rendering: true,
             recent_projects: Vec::new(),
+            bookmarks: Vec::new(),
         }
     }
 }
@@ -64,10 +67,17 @@ pub struct Settings {
 impl Settings {
     pub fn load() -> Rc<Settings> {
         let path = glib::user_config_dir().join("plars").join("settings.json");
-        let mut data: Data = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
+        let mut data: Data = match std::fs::read_to_string(&path) {
+            Err(_) => Data::default(),
+            Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+                // keep it: the next save would otherwise replace it with the defaults
+                let bad = path.with_extension("json.bad");
+                eprintln!("plars: can't read {} ({e}); moved it to {} and started with defaults",
+                          path.display(), bad.display());
+                let _ = std::fs::rename(&path, &bad);
+                Data::default()
+            }),
+        };
         if std::mem::take(&mut data.vim_mode) && data.keymap == "default" {
             data.keymap = "vim".into();
         }
@@ -93,12 +103,8 @@ impl Settings {
     }
 
     fn save(&self) {
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let tmp = self.path.with_extension("json.tmp");
         let s = serde_json::to_string_pretty(&*self.data.borrow()).expect("settings serialize");
-        if let Err(e) = std::fs::write(&tmp, s).and_then(|_| std::fs::rename(&tmp, &self.path)) {
+        if let Err(e) = crate::util::write_atomic(&self.path, s.as_bytes()) {
             eprintln!("plars: could not save settings to {}: {e}", self.path.display());
         }
     }
