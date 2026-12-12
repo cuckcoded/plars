@@ -173,7 +173,7 @@ fn about() -> adw::AboutDialog {
         .developer_name("Plars contributors")
         .comments("A GTK4 Typst editor with a built-in live preview, and diagnostics, export and a \
                    debugger from tinymist.")
-        .website("https://github.com/eliavandini/plars")
+        .website("https://github.com/cuckcoded/plars")
         .license_type(gtk::License::MitX11)
         .build()
 }
